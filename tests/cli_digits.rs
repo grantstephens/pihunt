@@ -79,3 +79,32 @@ fn cli_stream_thm2_prints_independent_blocks() {
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines, vec!["14159", "26535"]);
 }
+
+/// `pihunt stream | head` closes the pipe under an endless stream; that is a normal way to stop.
+#[test]
+fn cli_stream_stops_cleanly_when_stdout_closes() {
+    let bin = env!("CARGO_BIN_EXE_pihunt");
+    let mut child = std::process::Command::new(bin)
+        .args(["stream", "--block", "5", "--blocks", "100"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn cli_rejects_a_too_small_memory_budget() {
+    let bin = env!("CARGO_BIN_EXE_pihunt");
+    let out = std::process::Command::new(bin)
+        .args(["digit", "5000", "--mem", "10"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--mem"), "{stderr}");
+}

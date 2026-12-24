@@ -63,3 +63,48 @@ fn reads_stage1_records_without_escalated_from() {
     std::fs::write(&path, format!("{v}\n")).unwrap();
     assert_eq!(read(&path).unwrap(), vec![record("old")]);
 }
+
+fn append(path: &std::path::Path, id: &str) {
+    let (tx, h) = spawn_writer(path).unwrap();
+    tx.send(record(id)).unwrap();
+    drop(tx);
+    h.join().unwrap().unwrap();
+}
+
+fn ids(path: &std::path::Path) -> Vec<String> {
+    read(path).unwrap().into_iter().map(|r| r.job_id).collect()
+}
+
+/// A run killed mid-write leaves a partial or unterminated last line. The log must stay readable,
+/// and the next run must not glue its first record onto that line.
+#[test]
+fn survives_a_write_cut_short_by_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.jsonl");
+    let torn = serde_json::to_string(&record("torn")).unwrap();
+    for cut in 1..torn.len() {
+        std::fs::remove_file(&path).ok();
+        append(&path, "a");
+        let mut data = std::fs::read(&path).unwrap();
+        data.extend_from_slice(&torn.as_bytes()[..cut]);
+        std::fs::write(&path, data).unwrap();
+        assert_eq!(ids(&path), ["a"], "cut at {cut}");
+        append(&path, "b");
+        assert_eq!(ids(&path), ["a", "b"], "cut at {cut}");
+    }
+
+    // Complete record, only the newline missing: it counts, and is kept.
+    std::fs::write(&path, &torn).unwrap();
+    append(&path, "b");
+    assert_eq!(ids(&path), ["torn", "b"]);
+}
+
+#[test]
+fn corruption_before_the_last_line_is_still_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.jsonl");
+    append(&path, "a");
+    let good = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{{\"job_id\":\n{good}")).unwrap();
+    assert!(read(&path).unwrap_err().contains("out.jsonl:1:"));
+}
