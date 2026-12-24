@@ -202,7 +202,8 @@ impl Montgomery {
             m < (1u64 << 62),
             "Montgomery reduction here assumes m < 2^62"
         );
-        let m_inv_neg = inverse_mod_2_64(m).wrapping_neg();
+        let inv = inverse_mod_2_64(m);
+        let m_inv_neg = inv.wrapping_neg();
         let r_mod_m = ((1u128 << 64) % m as u128) as u64;
         let r2_mod_m = mulmod(r_mod_m, r_mod_m, m);
         Montgomery {
