@@ -65,7 +65,7 @@ enum Cmd {
         /// Theorem 2 only: ART chunk modulus size in bits (memory budget). Default scales as
         /// `~4*sqrt(pos)` decimal digits (`pihunt::nthdigit2::default_mem_bits`), the "headline"
         /// `m ∝ √n` case from `docs/nthdigit-theorem2.md` §6.1.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(64..))]
         mem: Option<u64>,
     },
     /// Stream decimal digits of pi forever, in independently-computed blocks (memory never
@@ -82,7 +82,7 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = Method::Thm2)]
         method: Method,
         /// Theorem 2 only: ART chunk modulus size in bits. See `digit --mem`.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(64..))]
         mem: Option<u64>,
     },
 }
@@ -329,13 +329,17 @@ fn stream_cmd(
     if block == 0 {
         return Err("--block must be >= 1".to_string());
     }
+    let mut out = std::io::stdout().lock();
     let mut pos = from;
     let mut done = 0u64;
     loop {
         let start = std::time::Instant::now();
         let s = digits_with(method, pos - 1, block, mem);
-        println!("{s}");
-        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        match writeln!(out, "{s}").and_then(|()| out.flush()) {
+            // The reader went away (`| head`): that is how an endless stream ends.
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => break,
+            written => written.map_err(|e| e.to_string())?,
+        }
         let ms = start.elapsed().as_millis();
         let end = pos + block as u64 - 1;
         match peak_rss_kb() {
