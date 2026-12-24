@@ -202,19 +202,7 @@ impl Montgomery {
             m < (1u64 << 62),
             "Montgomery reduction here assumes m < 2^62"
         );
-        // Newton's method for `m^-1 mod 2^64`: an odd `m` is its own inverse mod 8 (3 correct
-        // bits), and each iteration below doubles the number of correct bits (3, 6, 12, 24,
-        // 48, 96), so 5 iterations comfortably clears 64.
-        let mut inv = m;
-        for _ in 0..5 {
-            inv = inv.wrapping_mul(2u64.wrapping_sub(m.wrapping_mul(inv)));
-        }
-        debug_assert_eq!(
-            m.wrapping_mul(inv),
-            1,
-            "inv must be the exact inverse of m mod 2^64"
-        );
-        let m_inv_neg = inv.wrapping_neg();
+        let m_inv_neg = inverse_mod_2_64(m).wrapping_neg();
         let r_mod_m = ((1u128 << 64) % m as u128) as u64;
         let r2_mod_m = mulmod(r_mod_m, r_mod_m, m);
         Montgomery {
@@ -225,9 +213,8 @@ impl Montgomery {
         }
     }
 
-    /// `t * 2^-64 mod m`, for `t < m * 2^64` (always true here: every `t` passed in is a
-    /// product of two values `< m`, or `< m` outright, so `t < m^2 <= m * 2^64` trivially
-    /// for the `m` this module ever sees). The low 64 bits of `t + (t*m_inv_neg mod 2^64)*m`
+    /// `t * 2^-64 mod m`, for `t < m * 2^64` (which covers any product of a value `< m` and a
+    /// `u64`). The low 64 bits of `t + (t*m_inv_neg mod 2^64)*m`
     /// are exactly zero by construction of `m_inv_neg`, so the shift below is an exact
     /// division, and the result needs at most one conditional subtraction to land in `[0,
     /// m)` (it's `< 2m` beforehand).
@@ -249,7 +236,7 @@ impl Montgomery {
         self.r_mod_m
     }
 
-    /// Converts a plain residue `a mod m` (`a < m`) into Montgomery form (`a * 2^64 mod m`).
+    /// Converts any `a` into Montgomery form (`a * 2^64 mod m`).
     #[inline]
     fn encode(&self, a: u64) -> u64 {
         self.redc(a as u128 * self.r2_mod_m as u128)
@@ -337,14 +324,83 @@ fn primes_le_k_dividing(m: u64, k: u64) -> Vec<u64> {
     primes
 }
 
-/// Strips every factor of `p` out of `*x`, returning how many there were.
-fn strip_power(x: &mut u64, p: u64) -> u32 {
-    let mut count = 0u32;
-    while (*x).is_multiple_of(p) {
-        *x /= p;
-        count += 1;
+/// `n^-1 mod 2^64` for odd `n`, by Newton's method: `n` is its own inverse mod 8 (3 correct
+/// bits), and each iteration doubles the number of correct bits (6, 12, 24, 48, 96).
+fn inverse_mod_2_64(n: u64) -> u64 {
+    let mut inv = n;
+    for _ in 0..5 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(n.wrapping_mul(inv)));
     }
-    count
+    debug_assert_eq!(n.wrapping_mul(inv), 1, "{n} must be odd");
+    inv
+}
+
+/// One odd prime `p <= k` dividing `m`, with the state Algorithm 2 keeps for it.
+struct StrippedPrime {
+    p: u64,
+    /// `p^-1 mod 2^64`. Multiplying by it maps exactly the multiples of `p` onto
+    /// `0..=max_quotient`, each to its quotient (Granlund–Montgomery), which tests
+    /// divisibility and divides with no hardware division.
+    inv: u64,
+    max_quotient: u64,
+    /// `R_i = p^{e_i}`, exact.
+    r: u64,
+    /// The next step `j` at which `p` divides `a* = N - j + 1`, and `b* = j`.
+    next_a: u64,
+    next_b: u64,
+}
+
+impl StrippedPrime {
+    fn new(p: u64, big_n: u64) -> Self {
+        StrippedPrime {
+            p,
+            inv: inverse_mod_2_64(p),
+            max_quotient: u64::MAX / p,
+            r: 1,
+            next_a: big_n % p + 1,
+            next_b: p,
+        }
+    }
+
+    /// The first step at or after which `p` divides `a*` or `b*`.
+    fn next_step(&self) -> u64 {
+        self.next_a.min(self.next_b)
+    }
+
+    /// Step `j`: strips `p` out of `a*` and `b*` if it divides them. True if `R_i` changed.
+    fn advance(&mut self, j: u64, a_star: &mut u64, b_star: &mut u64) -> bool {
+        let (mut alpha, mut beta) = (0, 0);
+        if self.next_a == j {
+            alpha = self.strip(a_star);
+            self.next_a += self.p;
+        }
+        if self.next_b == j {
+            beta = self.strip(b_star);
+            self.next_b += self.p;
+        }
+        for _ in beta..alpha {
+            self.r *= self.p;
+        }
+        for _ in alpha..beta {
+            // Exact: `R_i` stays a non-negative power of `p` (Gourdon lemma 1).
+            self.r = self.r.wrapping_mul(self.inv);
+        }
+        alpha != beta
+    }
+
+    /// Strips every factor of `p` out of `*x > 0`, returning how many there were.
+    #[inline]
+    fn strip(&self, x: &mut u64) -> u32 {
+        let mut count = 0;
+        loop {
+            let quotient = x.wrapping_mul(self.inv);
+            if quotient > self.max_quotient {
+                return count;
+            }
+            *x = quotient;
+            count += 1;
+        }
+    }
 }
 
 /// `Σ_{j=0}^{k} C(N,j) mod m` via Gourdon's Algorithm 2, for `k <= N/2` (see
@@ -396,52 +452,57 @@ fn s_k_mod_with_primes(big_n: u64, k: u64, m: u64, primes: &[u64]) -> u64 {
     // `m` is always odd here (every caller's `m` is `2*something + 1`), so Montgomery
     // reduction applies; see [`Montgomery`] for why this loop is where it matters (measured
     // as ~96% of the whole computation's cost, dwarfing prime-factoring by ~25x whichever
-    // way the factors are found).
+    // way the factors are found). A step is three reductions and no division.
     let mont = Montgomery::new(m);
-    let mut r_vals = vec![1u64; primes.len()];
-    // Montgomery form of each `r_vals[idx]`, cached and only refreshed on the (relatively
-    // rare — most `j` share no factor with most `p_i`) iterations where `r_vals[idx]`
-    // actually changes: re-`encode`-ing every `r_val` on every `j` regardless, measured,
-    // cost more than the division-based `mulmod` it was replacing (every extra `encode` is
-    // itself a `redc`), which is exactly the kind of "looks free, isn't" trap this whole
-    // exercise is about avoiding — see `docs/nthdigit.md`.
-    let mut r_vals_mont = vec![mont.one(); primes.len()];
-    let (mut a_acc, mut b_acc, mut c_acc) = (mont.one(), mont.one(), mont.one());
+    let mut stripped: Vec<StrippedPrime> = primes
+        .iter()
+        .map(|&p| StrippedPrime::new(p, big_n))
+        .collect();
+    // `Π R_i` in Montgomery form, rebuilt only on the steps where some `R_i` changes.
+    let mut r_mont = vec![mont.one(); primes.len()];
+    let mut r_prod = mont.one();
+    // After step `j` these hold `A·2^-64j`, `B·2^-64j` and `C·2^-64j` (mod `m`): each step
+    // reduces once without converting `a*`/`b*` to Montgomery form, and the shared factor
+    // cancels in `C/B`.
+    let (mut a_acc, mut b_acc, mut c_acc) = (1u64, 1u64, 1u64);
+    let mut step = |a_star: u64, b_star: u64, r_prod: u64| {
+        a_acc = mont.mul(a_acc, a_star);
+        b_acc = mont.mul(b_acc, b_star);
+        // Both products are reduced together: `c·b* + a·r < m·(b* + m) < m·2^64`.
+        c_acc = mont.redc(c_acc as u128 * b_star as u128 + a_acc as u128 * r_prod as u128);
+    };
 
-    for j in 1..=k {
-        let a = big_n - j + 1;
-        let mut a_star = a;
-        let mut b_star = j;
-        for (idx, &p) in primes.iter().enumerate() {
-            let alpha = strip_power(&mut a_star, p);
-            let beta = strip_power(&mut b_star, p);
-            if alpha > 0 || beta > 0 {
-                for _ in 0..alpha {
-                    r_vals[idx] *= p;
-                }
-                for _ in 0..beta {
-                    r_vals[idx] /= p;
-                }
-                r_vals_mont[idx] = mont.encode(r_vals[idx] % m);
+    // The next step at which some prime divides `a*` or `b*`; until then nothing is stripped.
+    let mut event = stripped
+        .iter()
+        .map(StrippedPrime::next_step)
+        .min()
+        .unwrap_or(u64::MAX);
+    let mut j = 1;
+    while j <= k {
+        for quiet in j..event.min(k + 1) {
+            step(big_n - quiet + 1, quiet, r_prod);
+        }
+        if event > k {
+            break;
+        }
+        j = event;
+        let (mut a_star, mut b_star) = (big_n - j + 1, j);
+        let mut changed = false;
+        event = u64::MAX;
+        for (prime, r_mont) in stripped.iter_mut().zip(&mut r_mont) {
+            if prime.advance(j, &mut a_star, &mut b_star) {
+                *r_mont = mont.encode(prime.r);
+                changed = true;
             }
+            debug_assert!(prime.r <= big_n, "R_i must stay <= N (Gourdon lemma 1)");
+            event = event.min(prime.next_step());
         }
-        debug_assert!(
-            primes.iter().enumerate().all(|(i, _)| r_vals[i] <= big_n),
-            "R_i must stay <= N (Gourdon lemma 1)"
-        );
-
-        let a_star_m = mont.encode(a_star % m);
-        let b_star_m = mont.encode(b_star % m);
-        a_acc = mont.mul(a_acc, a_star_m);
-        b_acc = mont.mul(b_acc, b_star_m);
-
-        let mut r_prod = mont.one();
-        for &r in &r_vals_mont {
-            r_prod = mont.mul(r_prod, r);
+        if changed {
+            r_prod = r_mont.iter().fold(mont.one(), |acc, &r| mont.mul(acc, r));
         }
-        let term1 = mont.mul(c_acc, b_star_m);
-        let term2 = mont.mul(a_acc, r_prod);
-        c_acc = (term1 + term2) % m;
+        step(a_star, b_star, r_prod);
+        j += 1;
     }
 
     let b_inv = mod_inverse(mont.decode(b_acc), m);
