@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePosition, checkAgainstReference, lanesAgree, browserSupportsDemo } from './demo.js';
+import {
+  parsePosition,
+  raceDigitCount,
+  checkAgainstReference,
+  lanesAgree,
+  browserSupportsDemo,
+} from './demo.js';
 
 test('parsePosition accepts plain integers in range', () => {
   assert.deepEqual(parsePosition('1'), { ok: true, pos: 1 });
   assert.deepEqual(parsePosition(' 100000 '), { ok: true, pos: 100000 });
   assert.deepEqual(parsePosition('200000'), { ok: true, pos: 200000 });
   assert.deepEqual(parsePosition('10,000'), { ok: true, pos: 10000 });
+});
+
+test('a race never asks for digits past the demo range', () => {
+  assert.equal(raceDigitCount(1), 10);
+  assert.equal(raceDigitCount(199991), 10);
+  assert.equal(raceDigitCount(199995), 6);
+  assert.equal(raceDigitCount(200000), 1);
 });
 
 test('parsePosition rejects everything else with a message', () => {
