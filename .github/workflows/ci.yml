@@ -27,7 +27,7 @@ jobs:
           tar -xJf mpc.tar.xz -C "$RUNNER_TEMP/mpc" --strip-components=1
           rm mpc.tar.xz
           cd "$RUNNER_TEMP/mpc"
-          ./configure --disable-static
+          ./configure --disable-static --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu
           make -j"$(nproc)"
           sudo make install
           sudo ldconfig
