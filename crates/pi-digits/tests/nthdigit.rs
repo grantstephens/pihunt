@@ -154,6 +154,38 @@ fn algorithm2_matches_brute_force() {
     }
 }
 
+/// Every `k` for moduli dense in small primes and prime powers, which is where Algorithm 2's
+/// stripping does work on most steps, against Pascal's rule mod `m`.
+#[test]
+fn algorithm2_matches_pascal_for_every_k() {
+    let moduli = [
+        1u64,
+        3,
+        3u64.pow(9),
+        3 * 5 * 7,
+        3u64.pow(4) * 5u64.pow(3) * 7u64.pow(2),
+        11 * 13 * 17 * 19 * 23 * 29 * 31,
+        7u64.pow(5) * 101,
+        997 * 991,
+        (1u64 << 61) - 1,
+    ];
+    for m in moduli {
+        let mut row = vec![1 % m];
+        for big_n in 1..=200u64 {
+            row.push(0);
+            for i in (1..row.len()).rev() {
+                row[i] = (row[i] + row[i - 1]) % m;
+            }
+            let mut expected = 0;
+            for k in 0..big_n {
+                expected = (expected + row[k as usize]) % m;
+                let got = nthdigit::sum_binomials_mod(big_n, k, m);
+                assert_eq!(got, expected, "N={big_n} k={k} m={m}");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------
 // 128-by-64 fixed-point division
 // ---------------------------------------------------------------------------------
