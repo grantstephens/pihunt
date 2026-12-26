@@ -5,7 +5,7 @@
 //! lower bound on any relation's norm, so only this state is allowed to make claims.
 
 use super::{Outcome, PslqParams, digits_to_bits};
-use rug::{Float, Integer};
+use rug::{Assign, Float, Integer};
 
 pub(super) struct State {
     pub n: usize,
@@ -126,10 +126,12 @@ impl State {
         // Pick r maximising gamma^(r+1) |H_rr|.
         let mut r = 0;
         let mut best = Float::with_val(prec, -1);
+        let mut v = Float::new(prec);
         for j in 0..n - 1 {
-            let v = Float::with_val(prec, h[j][j].abs_ref()) * &self.gpow[j];
+            v.assign(h[j][j].abs_ref());
+            v *= &self.gpow[j];
             if v > best {
-                best = v;
+                std::mem::swap(&mut best, &mut v);
                 r = j;
             }
         }
@@ -147,11 +149,15 @@ impl State {
             let t1 = h[r][r].clone();
             let t2 = h[r][r + 1].clone();
             let t3 = Float::with_val(prec, t1.hypot_ref(&t2));
+            // The old pair is swapped out into scratch so both can be rewritten in place.
+            let (mut u, mut v) = (Float::new(prec), Float::new(prec));
             for row in h.iter_mut().skip(r) {
-                let u = row[r].clone();
-                let v = row[r + 1].clone();
-                row[r] = Float::with_val(prec, &t1 * &u + &t2 * &v) / &t3;
-                row[r + 1] = Float::with_val(prec, &t1 * &v - &t2 * &u) / &t3;
+                std::mem::swap(&mut row[r], &mut u);
+                std::mem::swap(&mut row[r + 1], &mut v);
+                row[r].assign(&t1 * &u + &t2 * &v);
+                row[r] /= &t3;
+                row[r + 1].assign(&t1 * &v - &t2 * &u);
+                row[r + 1] /= &t3;
             }
         }
 
@@ -159,31 +165,41 @@ impl State {
     }
 
     /// Reduce rows `from..n` against columns `min(i-1, jmax) ..= 0`.
-    #[allow(clippy::needless_range_loop)] // rows i and j of H are read and written together
+    ///
+    /// Runs every iteration, so it updates in place: GMP's fused `x -= t * y` for the integer
+    /// matrices and one scratch float, not a temporary per element.
     pub fn hermite_reduce(&mut self, from: usize, jmax: usize) {
         let (n, prec) = (self.n, self.prec);
-        let (h, y, a, b) = (&mut self.h, &mut self.y, &mut self.a, &mut self.b);
+        let mut q = Float::new(prec);
+        let mut d = Float::new(prec);
         for i in from..n {
+            // Row i is rewritten from rows j < i.
+            let (h_above, h_rest) = self.h.split_at_mut(i);
+            let (a_above, a_rest) = self.a.split_at_mut(i);
+            let (h_i, a_i) = (&mut h_rest[0], &mut a_rest[0]);
             for j in (0..=(i - 1).min(jmax)).rev() {
-                if h[j][j].is_zero() {
+                let h_j = &h_above[j];
+                if h_j[j].is_zero() {
                     continue;
                 }
-                let q = Float::with_val(prec, &h[i][j] / &h[j][j]).round();
+                q.assign(&h_i[j] / &h_j[j]);
+                q.round_mut();
+                if q.is_zero() {
+                    continue;
+                }
                 let t = q.to_integer().expect("finite H entries");
-                if t == 0 {
-                    continue;
+                d.assign(&self.y[i] * &t);
+                self.y[j] += &d;
+                for (x, above) in h_i.iter_mut().zip(&h_j[..=j]) {
+                    d.assign(above * &t);
+                    *x -= &d;
                 }
-                let yi = Float::with_val(prec, &y[i] * &t);
-                y[j] += yi;
-                for k in 0..=j {
-                    let d = Float::with_val(prec, &h[j][k] * &t);
-                    h[i][k] -= d;
+                for (x, above) in a_i.iter_mut().zip(&a_above[j]) {
+                    *x -= &t * above;
                 }
-                for k in 0..n {
-                    let d = Integer::from(&t * &a[j][k]);
-                    a[i][k] -= d;
-                    let e = Integer::from(&t * &b[k][i]);
-                    b[k][j] += e;
+                for row in &mut self.b {
+                    let (left, right) = row.split_at_mut(i);
+                    left[j] += &t * &right[0];
                 }
             }
         }
@@ -216,7 +232,6 @@ fn tiny_y(y: &[Float], eps: &Float) -> Option<usize> {
 fn max_abs(a: &[Vec<Integer>]) -> Integer {
     a.iter()
         .flatten()
-        .map(|v| Integer::from(v.abs_ref()))
-        .max()
-        .unwrap_or_default()
+        .max_by(|x, y| x.cmp_abs(y))
+        .map_or_else(Integer::new, |v| Integer::from(v.abs_ref()))
 }
