@@ -36,6 +36,16 @@ export function parsePosition(input) {
 }
 
 /**
+ * How many digits a race starting at `pos` asks for: fewer at the very end of the demo range,
+ * which the WASM module refuses to run past.
+ * @param {number} pos 1-based, already validated by `parsePosition`
+ * @returns {number}
+ */
+export function raceDigitCount(pos) {
+  return Math.min(RACE_DIGIT_COUNT, POSITION_CAP - pos + 1);
+}
+
+/**
  * Compare computed digits against the known reference (site/data/pi-200k.txt,
  * positions 1..=200000). Returns 'unchecked' when there is no reference text,
  * or when the requested range runs past what the reference covers.
@@ -311,7 +321,7 @@ function initDemo() {
           if (runId !== currentRun) return;
           handleRaceMessage(method, lane, { type: 'error', message: e.message });
         };
-        worker.postMessage({ run: runId, kind: 'race', method, pos: parsed.pos, count: RACE_DIGIT_COUNT });
+        worker.postMessage({ run: runId, kind: 'race', method, pos: parsed.pos, count: raceDigitCount(parsed.pos) });
       }
 
       loadReferenceText().then((text) => {

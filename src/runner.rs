@@ -38,7 +38,12 @@ pub fn run_chain(
     let mut last = None;
     for k in 0..=ctx.escalate {
         let attempt = job.escalated(k);
-        let rec = match done.get(&attempt.id(ctx.finder.name())) {
+        // A logged skip reflects that run's `max_columns`, not the job: it only still counts while
+        // the job is too wide.
+        let logged = done
+            .get(&attempt.id(ctx.finder.name()))
+            .filter(|r| r.outcome != Kind::Skipped || attempt.shape.columns() > ctx.max_columns);
+        let rec = match logged {
             Some(rec) => {
                 resumed += 1;
                 rec.clone()

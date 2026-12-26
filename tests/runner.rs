@@ -139,3 +139,22 @@ fn precision_limited_outcomes_escalate() {
         assert!(!needs_more_precision(k), "{k:?} is settled");
     }
 }
+
+#[test]
+fn raising_max_columns_runs_previously_skipped_jobs() {
+    let job = bbp();
+    let narrow = Ctx {
+        max_columns: 4,
+        ..ctx(0)
+    };
+    let (skipped, _, _) = run(&job, &narrow, &HashMap::new());
+    assert_eq!(skipped.outcome, Kind::Skipped);
+    let done: HashMap<_, _> = [(skipped.job_id.clone(), skipped)].into();
+
+    let (_, logged, resumed) = run(&job, &narrow, &done);
+    assert_eq!((logged.len(), resumed), (0, 1), "still too wide");
+
+    let (last, logged, resumed) = run(&job, &ctx(0), &done);
+    assert_eq!((logged.len(), resumed), (1, 0));
+    assert_eq!(last.outcome, Kind::Hit);
+}

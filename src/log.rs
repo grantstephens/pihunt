@@ -1,8 +1,8 @@
 //! Append-only JSONL results log.
 
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
@@ -79,28 +79,73 @@ pub fn spawn_writer(
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    repair_tail(&mut file)?;
     let (tx, rx) = channel::<Record>();
     let handle = std::thread::spawn(move || {
         for rec in rx {
-            let line = serde_json::to_string(&rec).expect("records always serialise");
-            writeln!(file, "{line}")?;
-            file.flush()?;
+            let mut line = serde_json::to_string(&rec).expect("records always serialise");
+            line.push('\n');
+            // One write per record: `writeln!` would issue the newline separately.
+            file.write_all(line.as_bytes())?;
         }
         Ok(())
     });
     Ok((tx, handle))
 }
 
+/// An unterminated record that is not valid JSON: what a crash mid-write leaves as the last line.
+fn is_torn(line: &[u8]) -> bool {
+    line.starts_with(b"{")
+        && !line.ends_with(b"\n")
+        && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_err()
+}
+
+/// Make `file` safe to append to: a record torn by a crash is cut off, and a complete record that
+/// only lost its newline gets one.
+fn repair_tail(file: &mut File) -> std::io::Result<()> {
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    let start = data.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let tail = &data[start..];
+    if tail.is_empty() {
+        Ok(())
+    } else if is_torn(tail) {
+        file.set_len(start as u64)
+    } else {
+        file.write_all(b"\n")
+    }
+}
+
+/// Every record in `path`. A torn last line (see [`is_torn`]) is skipped with a warning; anything
+/// else malformed is an error.
 pub fn read(path: &Path) -> Result<Vec<Record>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    BufReader::new(file)
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !matches!(l, Ok(s) if s.trim().is_empty()))
-        .map(|(i, l)| {
-            let l = l.map_err(|e| e.to_string())?;
-            serde_json::from_str(&l).map_err(|e| format!("{}:{}: {e}", path.display(), i + 1))
-        })
-        .collect()
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut reader = BufReader::new(File::open(path).map_err(fail)?);
+    let mut records = Vec::new();
+    let mut line = Vec::new();
+    for number in 1.. {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).map_err(fail)? == 0 {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice(&line) {
+            Ok(record) => records.push(record),
+            Err(_) if is_torn(&line) => {
+                eprintln!(
+                    "warning: {}:{number}: skipping a partially written record",
+                    path.display()
+                );
+            }
+            Err(e) => return Err(format!("{}:{number}: {e}", path.display())),
+        }
+    }
+    Ok(records)
 }
