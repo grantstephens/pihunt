@@ -4,7 +4,9 @@ deleted after extraction (not kept in the repo).
 
 KaTeX v0.18.9
   Source: https://github.com/KaTeX/KaTeX/releases/download/v0.18.9/katex.tar.gz
-  License: https://raw.githubusercontent.com/KaTeX/KaTeX/v0.18.9/LICENSE (MIT)
+  Code/CSS license: https://raw.githubusercontent.com/KaTeX/KaTeX/v0.18.9/LICENSE (MIT)
+  Font license: SIL Open Font License 1.1 (full notice, copyright and reserved names:
+  fonts/OFL.txt).
   Kept: katex.min.css, katex.min.js, contrib/auto-render.min.js, fonts/*.woff2 (all 20,
   woff/ttf fallbacks dropped since katex.min.css lists woff2 first and every browser this
   site targets supports it), LICENSE.
