@@ -68,3 +68,11 @@ upload the prebuilt `site/dist` directory directly, as above.
   external `http(s)://` script/link/CSS references, `_headers` present and correct, the demo
   section's `<noscript>` fallback). It runs as the last step of `build.sh` and can also be run
   standalone: `node site/scripts/check-site.mjs [dist-dir]`.
+
+## Licence
+
+Project code and site content are licensed under the
+[GNU Affero General Public License v3.0 (AGPL-3.0-only)](../LICENSE).
+
+Vendored third-party assets in `vendor/` retain their upstream licences; see
+[`vendor/VERSIONS.txt`](vendor/VERSIONS.txt) and the accompanying licence notices.

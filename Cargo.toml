@@ -12,6 +12,7 @@ resolver = "3"
 name = "pihunt"
 version = "0.2.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 
 [features]
 # Temporary, throwaway profiling instrumentation for pi-digits's nthdigit.rs C-sum (factoring
